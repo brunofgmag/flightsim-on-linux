@@ -1,0 +1,61 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+winewayland: take the output mutex once when the compositor removes a wl_output, and release the output that was removed. In wine-cachyos 2ce6b44c registry_handle_global_remove locked output_mutex and called wayland_output_remove, which locked it again, so the first monitor that slept, turned off or was unplugged stopped input in every Wine process (CachyOS/wine-cachyos#35). After swapping the output to the back of the array it released the one swapped in, an output still in use. This is wine-cachyos c6a0621a02, which proton-cachyos 20261014 and later carry.
+Applies to wine-cachyos with: patch -p1 --forward --fuzz=0 -i <this file>
+
+--- a/dlls/winewayland.drv/wayland.c
++++ b/dlls/winewayland.drv/wayland.c
+@@ -379,6 +379,7 @@
+         {
+             TRACE("removing output->name=%s\n", (*output)->current.name);
+             wayland_output_remove(output);
++            pthread_mutex_unlock(&process_wayland.output_mutex);
+             return;
+         }
+     }
+--- a/dlls/winewayland.drv/wayland_output.c
++++ b/dlls/winewayland.drv/wayland_output.c
+@@ -28,6 +28,7 @@
+ 
+ #include "wine/debug.h"
+ 
++#include <assert.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
+@@ -658,24 +659,21 @@
+  */
+ void wayland_output_remove(struct wayland_output **output)
+ {
+-    struct wl_array *output_array = &process_wayland.output_array;
+-    struct wayland_output **end, *temp;
++    struct wl_array *array = &process_wayland.output_array;
++    struct wayland_output **end = array->data, *temp;
+ 
+-    pthread_mutex_lock(&process_wayland.output_mutex);
+-    if ((end = output_array->data) && output_array->size)
+-    {
+-        end += (output_array->size / sizeof(*output)) - 1;
+-        /* swap current element and back element */
+-        temp = *end;
+-        *end = *output;
+-        *output = temp;
+-        /* then reduce the size of the array */
+-        output_array->size -= sizeof(*output);
+-    }
++    assert(array->size && end);
++
++    end += (array->size / sizeof(*output)) - 1;
++    /* swap current element and back element */
++    temp = *end;
++    *end = *output;
++    *output = temp;
++    /* then reduce the size of the array */
++    array->size -= sizeof(*output);
+     wayland_output_array_arrange_physical_coords();
+-    pthread_mutex_unlock(&process_wayland.output_mutex);
+ 
+-    wayland_output_release(*output);
++    wayland_output_release(*end);
+ 
+     maybe_init_display_devices();
+ }

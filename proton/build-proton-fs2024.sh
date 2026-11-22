@@ -44,6 +44,7 @@ PATCHES=(
   "$ROOT/patches/wine/winewayland-clip-at-least-one-pixel.patch"
   "$ROOT/patches/wine/winewayland-warp-before-confining.patch"
   "$ROOT/patches/wine/winewayland-pace-hidden-gl-swaps.patch"
+  "$ROOT/patches/wine/winewayland-output-remove-unlocks-once.patch"
   "$ROOT/patches/wine/windows-storage-applicationdata-no-package.patch"
   "$ROOT/patches/wine/wintrust-create-indirect-data.patch"
   "$ROOT/patches/wine/ntdll-globalroot-device-paths.patch"

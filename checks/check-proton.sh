@@ -652,6 +652,9 @@ DRAG_CHECK="winewayland holds the pointer on a one-pixel clip while the mouse mo
 DRAG_LOG="$WORK/pointer-drag-clip.log"
 OVERLAY_INPUT_CHECK="win32u keeps mouse input away from the game while the Steam overlay is open under the Wayland driver (the simulator reacting to clicks meant for Shift+Tab)"
 OVERLAY_INPUT_LOG="$WORK/steam-overlay-input.log"
+OUTPUT_REMOVE_CHECK="winewayland keeps running when the compositor removes a monitor (input frozen in every Wine program after the TV sleeps or turns off)"
+OUTPUT_REMOVE_LOG="$WORK/output-remove.log"
+OUTPUT_REMOVE_UNPLUG_LOG="$WORK/output-remove-unplug.log"
 
 report_one_pixel_checks() {
   report "$ONE_PIXEL_REGION_CHECK" "$1" "$2"
@@ -662,10 +665,20 @@ report_private_kwin_checks() {
   report_one_pixel_checks "$1" "$2"
   report "$DRAG_CHECK" "$1" "$2"
   report "$OVERLAY_INPUT_CHECK" "$1" "$2"
+  report "$OUTPUT_REMOVE_CHECK" "$1" "$2"
 }
 
 overlay_input_result() {
   cat "$WORK/steam-overlay-input.txt" 2> /dev/null || echo "the test window wrote no result"
+}
+
+output_remove_result() {
+  cat "$WORK/output-remove.txt" 2> /dev/null || echo "the test window wrote no result"
+}
+
+run_output_remove_test() {
+  rm -f "$WORK/output-remove.txt" "$WORK/output-remove-ready.txt" "$OUTPUT_REMOVE_UNPLUG_LOG"
+  run_isolated_session output-remove-test.exe "$OUTPUT_REMOVE_LOG" "" Virtual-1
 }
 
 run_overlay_input_test() {
@@ -716,7 +729,7 @@ start_private_kwin() {
   kwin_output_config > "$PRIVATE/config/kwinoutputconfig.json"
   env -u WAYLAND_DISPLAY -u QT_QPA_PLATFORM -u KDE_FULL_SESSION -u KDE_SESSION_VERSION -u DISPLAY \
     XDG_CONFIG_HOME="$PRIVATE/config" KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 \
-    kwin_wayland --virtual --no-lockscreen --width 1600 --height 1200 --scale 1.25 --socket "$SOCKET" > "$PRIVATE/kwin.log" 2>&1 &
+    kwin_wayland --virtual --no-lockscreen --width 1600 --height 1200 --scale 1.25 ${UNPLUG_OUTPUT:+--output-count 2} --socket "$SOCKET" > "$PRIVATE/kwin.log" 2>&1 &
   KWIN_PID=$!
   wait_ten_seconds_for "the isolated KWin's socket $SOCKET" kwin_socket_exists \
     && wait_ten_seconds_for "the isolated KWin on its private bus" kwin_on_bus
@@ -736,8 +749,22 @@ runner_sees_socket() {
   return 2
 }
 
+unplug_output_when_ready() {
+  local _
+  for _ in $(seq 1 600); do
+    if [ -e "$WORK/output-remove-ready.txt" ]; then
+      env -u DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY="$SOCKET" QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME= \
+        KSCREEN_BACKEND=KWayland KSCREEN_BACKEND_INPROCESS=1 kscreen-doctor "output.$UNPLUG_OUTPUT.disable" > "$PRIVATE/kscreen-doctor.log" 2>&1 < /dev/null \
+        && echo "unplugged $UNPLUG_OUTPUT" > "$OUTPUT_REMOVE_UNPLUG_LOG"
+      return 0
+    fi
+    sleep 0.1
+  done
+}
+
 run_private_program() {
   local inner status _
+  [ -z "$UNPLUG_OUTPUT" ] || unplug_output_when_ready &
   inner="LD_LIBRARY_PATH=\"\$1\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"; shift; export LD_LIBRARY_PATH; exec \"\$@\""
   for _ in 1 2 3; do
     stop_prefix
@@ -773,11 +800,12 @@ isolated_session() {
 }
 
 run_isolated_session() {
-  local PROGRAM="$1" PROGRAM_LOG="$2" POINTER_MOTION="${3:-}" state
+  local PROGRAM="$1" PROGRAM_LOG="$2" POINTER_MOTION="${3:-}" UNPLUG_OUTPUT="${4:-}" state
   state="$(
-    declare -p TOOL WORK RUNNER PROGRAM PROGRAM_LOG POINTER_MOTION
+    declare -p TOOL WORK RUNNER PROGRAM PROGRAM_LOG POINTER_MOTION UNPLUG_OUTPUT OUTPUT_REMOVE_UNPLUG_LOG
     declare -f windows_path stop_prefix wait_ten_seconds_for kwin_socket_exists kwin_on_bus seat_has_pointer \
-      kwin_output_config start_private_kwin start_pointer_device runner_sees_socket run_private_program isolated_cleanup isolated_session
+      kwin_output_config start_private_kwin start_pointer_device runner_sees_socket unplug_output_when_ready run_private_program \
+      isolated_cleanup isolated_session
   )"
   dbus-run-session -- bash -c "$state
 isolated_session" 2> /dev/null
@@ -927,6 +955,25 @@ ${output:-}
 No mouse motion reached the test window before or after the overlay, so nothing could be compared." ;;
     *) report "$OVERLAY_INPUT_CHECK" FAIL "$(overlay_input_result)" ;;
   esac
+  if ! command -v kscreen-doctor > /dev/null; then
+    report "$OUTPUT_REMOVE_CHECK" skipped "This check removes a monitor from the private KWin session with kscreen-doctor, and it is missing."
+  else
+    status=0
+    output="$(run_output_remove_test)" || status=$?
+    if [ "$status" -ne 2 ] && [ ! -s "$OUTPUT_REMOVE_UNPLUG_LOG" ]; then
+      report "$OUTPUT_REMOVE_CHECK" skipped "$(output_remove_result)
+kscreen-doctor did not remove the second monitor from the private KWin session, so nothing could be compared."
+    else
+      case "$status" in
+        0) report "$OUTPUT_REMOVE_CHECK" ok "$(output_remove_result)" ;;
+        2) report "$OUTPUT_REMOVE_CHECK" skipped "$(output_remove_result)
+${output:-}
+The test window did not see the two monitors of the private KWin session, so nothing could be compared." ;;
+        *) report "$OUTPUT_REMOVE_CHECK" FAIL "$(output_remove_result)
+${output:-}" ;;
+      esac
+    fi
+  fi
 fi
 
 OVERLAY_LAYER_CHECK="The Steam overlay layer for the Wayland driver loads in the runtime only when Proton turns it on (Shift+Tab and the FPS counter under PROTON_ENABLE_WAYLAND)"
