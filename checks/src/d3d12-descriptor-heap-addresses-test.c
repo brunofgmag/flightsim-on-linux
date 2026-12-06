@@ -22,6 +22,9 @@ static BOOL is_readable_allocation_range(SIZE_T start, SIZE_T end)
     void *allocation_base = NULL;
     SIZE_T address = start;
 
+    if (VirtualQuery((const void *)start, &info, sizeof(info)) && info.State == MEM_FREE)
+        return !IsBadReadPtr((const void *)start, end - start);
+
     while (address < end)
     {
         if (!VirtualQuery((const void *)address, &info, sizeof(info)))
